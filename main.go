@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"net/http"
 	"os"
 	"strings"
@@ -14,9 +13,28 @@ import (
 	"time"
 )
 
+var subsOnly bool
+var verbose bool
+var wayBack bool
+
+type Result struct {
+	n      string
+	domain string
+	src    string
+}
+
+type fetchFn func(string) ([]string, error)
+
+type fetchSource struct {
+	name string
+	fn   fetchFn
+}
+
 func main() {
-	var subsOnly bool
+
 	flag.BoolVar(&subsOnly, "subs-only", false, "Only include subdomains of search domain")
+	flag.BoolVar(&wayBack, "w", false, "Include a search of the Wayback Machine...slow")
+	flag.BoolVar(&verbose, "v", false, "Be verbose, and show the source of the subdomain in the output")
 	flag.Parse()
 
 	var domains io.Reader
@@ -27,20 +45,33 @@ func main() {
 		domains = strings.NewReader(domain)
 	}
 
-	sources := []fetchFn{
-		fetchCertSpotter,
-		fetchHackerTarget,
-		fetchThreatCrowd,
-		fetchCrtSh,
-		fetchFacebook,
-		//fetchWayback, // A little too slow :(
-		fetchVirusTotal,
-		fetchFindSubDomains,
-		fetchUrlscan,
-		fetchBufferOverrun,
+	sources := []fetchSource{
+		{"Certspotter", fetchCertSpotter},
+		{"HackerTarget", fetchHackerTarget},
+		{"ThreatCrowd", fetchThreatCrowd},
+		{"crt.sh", fetchCrtSh},
+		{"Facebook", fetchFacebook},
+		{"VirusTotal", fetchVirusTotal},
+		{"UrlScan", fetchUrlscan},
+		{"BufferOverrun", fetchBufferOverrun},
+		{"RiskIq", fetchRiskIq},
+		{"Riddler", fetchRiddler},
+		{"DnsSpy", fetchDnsSpy},
+		{"AlienVault", fetchAlienVault},
+		{"Maltiverse", fetchMaltiverse},
+		{"Arquivo", fetchArquivo},
+		{"DnsHistory", fetchDnsHistory},
+		{"Jldc", fetchJldc},
+		{"MerkleMap", fetchMerkleMap},
 	}
 
-	out := make(chan string)
+	// optional add in wayback
+	if wayBack {
+		sources = append(sources, fetchSource{"Wayback", fetchWayback})
+	}
+
+	out := make(chan Result)
+
 	var wg sync.WaitGroup
 
 	sc := bufio.NewScanner(domains)
@@ -49,10 +80,14 @@ func main() {
 	for sc.Scan() {
 		domain := strings.ToLower(sc.Text())
 
+		// Print the original domain regardless of the results
+		fmt.Println(domain)
+
 		// call each of the source workers in a goroutine
 		for _, source := range sources {
 			wg.Add(1)
-			fn := source
+			fn := source.fn
+			sourceName := source.name
 
 			go func() {
 				defer wg.Done()
@@ -61,19 +96,26 @@ func main() {
 				names, err := fn(domain)
 
 				if err != nil {
-					//fmt.Fprintf(os.Stderr, "err: %s\n", err)
 					return
 				}
 
 				for _, n := range names {
 					n = cleanDomain(n)
-					if subsOnly && !strings.HasSuffix(n, domain) {
-						continue
-					}
-					out <- n
+
+					res := new(Result)
+					res.n = n
+					res.domain = domain
+					res.src = sourceName
+
+					out <- *res
 				}
 			}()
 		}
+
+	}
+
+	if err := sc.Err(); err != nil {
+		fmt.Println(err)
 	}
 
 	// close the output channel when all the workers are done
@@ -85,17 +127,31 @@ func main() {
 	// track what we've already printed to avoid duplicates
 	printed := make(map[string]bool)
 
-	for n := range out {
-		if _, ok := printed[n]; ok {
+	for res := range out {
+
+		if _, ok := printed[res.n]; ok {
 			continue
 		}
-		printed[n] = true
 
-		fmt.Println(n)
+		/*
+			moved this check to here as there appeared to be
+			an issue where non subdomains were being returned
+			if this check was in the go routine
+		*/
+		if subsOnly && !strings.HasSuffix(res.n, res.domain) {
+			continue
+		}
+
+		if verbose {
+			fmt.Printf("%s,%s\n", res.src, res.n)
+
+		} else {
+			fmt.Println(res.n)
+		}
+
+		printed[res.n] = true
 	}
 }
-
-type fetchFn func(string) ([]string, error)
 
 func httpGet(url string) ([]byte, error) {
 	res, err := http.Get(url)
@@ -103,7 +159,7 @@ func httpGet(url string) ([]byte, error) {
 		return []byte{}, err
 	}
 
-	raw, err := ioutil.ReadAll(res.Body)
+	raw, err := io.ReadAll(res.Body)
 
 	res.Body.Close()
 	if err != nil {
@@ -116,18 +172,13 @@ func httpGet(url string) ([]byte, error) {
 func cleanDomain(d string) string {
 	d = strings.ToLower(d)
 
-	// no idea what this is, but we can't clean it ¯\_(ツ)_/¯
 	if len(d) < 2 {
 		return d
 	}
 
-	if d[0] == '*' || d[0] == '%' {
-		d = d[1:]
-	}
-
-	if d[0] == '.' {
-		d = d[1:]
-	}
+	d = strings.TrimPrefix(d, "*")
+	d = strings.TrimPrefix(d, "%")
+	d = strings.TrimPrefix(d, ".")
 
 	return d
 
