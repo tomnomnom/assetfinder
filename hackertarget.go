@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -11,7 +12,7 @@ func fetchHackerTarget(domain string) ([]string, error) {
 	out := make([]string, 0)
 
 	raw, err := httpGet(
-		fmt.Sprintf("https://api.hackertarget.com/hostsearch/?q=%s", domain),
+		fmt.Sprintf("https://api.hackertarget.com/hostsearch/?q=%s", url.QueryEscape(domain)),
 	)
 	if err != nil {
 		return out, err
